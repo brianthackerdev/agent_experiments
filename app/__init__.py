@@ -22,13 +22,23 @@ def create_app(config_name):
     app.config.from_object(config_classes[config_name])
     app.config["CONFIG_NAME"] = config_name
 
+    jwt_secret = app.config.get("JWT_SECRET")
+    if not jwt_secret or not jwt_secret.strip():
+        raise RuntimeError("JWT_SECRET is required and must not be blank")
+
     if not app.config.get("SQLALCHEMY_DATABASE_URI"):
         raise RuntimeError(f"DATABASE_URL is required for {config_name} configuration")
 
     db.init_app(app)
+
+    from app import models
+
     migrate.init_app(app, db)
 
     from app.main import main_bp
 
+    from app.auth import auth_bp
+
     app.register_blueprint(main_bp)
+    app.register_blueprint(auth_bp)
     return app
