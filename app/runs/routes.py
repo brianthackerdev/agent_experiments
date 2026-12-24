@@ -77,3 +77,21 @@ def list_runs():
     ).scalars().all()
     return jsonify([run_to_dict(run) for run in runs]), 200
 
+
+@runs_bp.get("/<int:run_id>")
+@token_required
+def get_run(run_id):
+    if db.session.get(User, g.current_user_id) is None:
+        return jsonify({
+            "code": "UNAUTHORIZED",
+            "message": "Account no longer exists.",
+        }), 401
+
+    run = db.session.get(ExperimentRun, run_id)
+    if run is None:
+        return jsonify({
+            "code": "NOT_FOUND",
+            "message": "Experiment run not found.",
+        }), 404
+
+    return jsonify(run_to_dict(run)), 200
