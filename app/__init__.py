@@ -44,4 +44,36 @@ def create_app(config_name):
     app.register_blueprint(main_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(runs_bp)
+
+    def json_framework_error(error, code, message):
+        response = error.get_response()
+        response.set_data(app.json.dumps({"code": code, "message": message}))
+        response.content_type = "application/json"
+        return response
+
+    def handle_400(error):
+        return json_framework_error(error, "BAD_REQUEST", "Bad request.")
+
+    def handle_401(error):
+        return json_framework_error(error, "UNAUTHORIZED", "Authentication required.")
+
+    def handle_403(error):
+        return json_framework_error(error, "FORBIDDEN", "Access forbidden.")
+
+    def handle_404(error):
+        return json_framework_error(error, "NOT_FOUND", "Resource not found.")
+
+    def handle_405(error):
+        return json_framework_error(error, "METHOD_NOT_ALLOWED", "Method not allowed.")
+
+    def handle_500(error):
+        db.session.rollback()
+        return json_framework_error(error, "INTERNAL_SERVER_ERROR", "An unexpected error occurred.")
+
+    app.register_error_handler(400, handle_400)
+    app.register_error_handler(401, handle_401)
+    app.register_error_handler(403, handle_403)
+    app.register_error_handler(404, handle_404)
+    app.register_error_handler(405, handle_405)
+    app.register_error_handler(500, handle_500)
     return app

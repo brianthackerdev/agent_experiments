@@ -3,9 +3,10 @@ from datetime import timezone
 from flask import g, jsonify, request
 
 from app.auth.decorators import token_required
-from app.auth.routes import validation_error
+from app.errors import validation_error
 from app.models import ExperimentRun, User
 from app.runs import runs_bp
+from app.runs.validation import validate_run_payload
 from extensions import db
 
 
@@ -25,6 +26,21 @@ def run_to_dict(run):
     }
 
 
+def get_owned_run_or_error(run_id):
+    run = db.session.get(ExperimentRun, run_id)
+    if run is None:
+        return None, (jsonify({
+            "code": "NOT_FOUND",
+            "message": "Experiment run not found.",
+        }), 404)
+    if run.user_id != g.current_user_id:
+        return None, (jsonify({
+            "code": "FORBIDDEN",
+            "message": "You do not have permission to access this experiment run.",
+        }), 403)
+    return run, None
+
+
 @runs_bp.post("")
 @token_required
 def create_run():
@@ -32,35 +48,11 @@ def create_run():
         return jsonify({"code": "UNAUTHORIZED", "message": "Account no longer exists."}), 401
 
     data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return validation_error({"body": ["A JSON object is required."]})
-
-    allowed = {"task", "prompt", "configuration", "outcome", "failures"}
-    errors = {}
-    unknown = sorted(set(data) - allowed)
-    if unknown:
-        errors["body"] = [f"Unknown fields: {', '.join(unknown)}."]
-    for field in ("task", "prompt"):
-        value = data.get(field)
-        if not isinstance(value, str) or not value.strip():
-            errors[field] = ["A non-empty string is required."]
-    configuration = data.get("configuration")
-    if configuration is not None and not isinstance(configuration, dict):
-        errors["configuration"] = ["Must be a JSON object or null."]
-    for field in ("outcome", "failures"):
-        if data.get(field) is not None and not isinstance(data[field], str):
-            errors[field] = ["Must be a string or null."]
+    validated, errors = validate_run_payload(data, partial=False)
     if errors:
         return validation_error(errors)
 
-    run = ExperimentRun(
-        user_id=g.current_user_id,
-        task=data["task"],
-        prompt=data["prompt"],
-        configuration=configuration,
-        outcome=data.get("outcome"),
-        failures=data.get("failures"),
-    )
+    run = ExperimentRun(user_id=g.current_user_id, **validated)
     db.session.add(run)
     db.session.commit()
     return jsonify(run_to_dict(run)), 201
@@ -70,12 +62,54 @@ def create_run():
 @token_required
 def list_runs():
     if db.session.get(User, g.current_user_id) is None:
-        return jsonify({"code": "UNAUTHORIZED", "message": "Account no longer exists."}), 401
+        return jsonify({
+            "code": "UNAUTHORIZED",
+            "message": "Account no longer exists.",
+        }), 401
 
-    runs = db.session.execute(
-        db.select(ExperimentRun).filter_by(user_id=g.current_user_id)
-    ).scalars().all()
-    return jsonify([run_to_dict(run) for run in runs]), 200
+    errors = {}
+    values = {}
+    for name, default in (("page", "1"), ("per_page", "20")):
+        try:
+            value = int(request.args.get(name, default))
+        except (ValueError, TypeError):
+            errors[name] = ["Must be an integer."]
+            continue
+        if value < 1:
+            errors[name] = ["Must be at least 1."]
+        elif name == "per_page" and value > 50:
+            errors[name] = ["Must be at most 50."]
+        else:
+            values[name] = value
+    if errors:
+        return validation_error(errors)
+
+    page = values["page"]
+    per_page = values["per_page"]
+    total = db.session.execute(
+        db.select(db.func.count(ExperimentRun.id)).where(
+            ExperimentRun.user_id == g.current_user_id
+        )
+    ).scalar_one()
+    pages = (total + per_page - 1) // per_page
+
+    runs = []
+    if page <= pages:
+        runs = db.session.execute(
+            db.select(ExperimentRun)
+            .filter_by(user_id=g.current_user_id)
+            .order_by(ExperimentRun.id.asc())
+            .limit(per_page)
+            .offset((page - 1) * per_page)
+        ).scalars().all()
+
+    return jsonify({
+        "items": [run_to_dict(run) for run in runs],
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+        "pages": pages,
+    }), 200
 
 
 @runs_bp.get("/<int:run_id>")
@@ -87,11 +121,44 @@ def get_run(run_id):
             "message": "Account no longer exists.",
         }), 401
 
-    run = db.session.get(ExperimentRun, run_id)
-    if run is None:
-        return jsonify({
-            "code": "NOT_FOUND",
-            "message": "Experiment run not found.",
-        }), 404
+    run, error = get_owned_run_or_error(run_id)
+    if error is not None:
+        return error
 
     return jsonify(run_to_dict(run)), 200
+
+
+@runs_bp.patch("/<int:run_id>")
+@token_required
+def update_run(run_id):
+    if db.session.get(User, g.current_user_id) is None:
+        return jsonify({"code": "UNAUTHORIZED", "message": "Account no longer exists."}), 401
+
+    run, error = get_owned_run_or_error(run_id)
+    if error is not None:
+        return error
+
+    data = request.get_json(silent=True)
+    validated, errors = validate_run_payload(data, partial=True)
+    if errors:
+        return validation_error(errors)
+
+    for field, value in validated.items():
+        setattr(run, field, value)
+    db.session.commit()
+    return jsonify(run_to_dict(run)), 200
+
+
+@runs_bp.delete("/<int:run_id>")
+@token_required
+def delete_run(run_id):
+    if db.session.get(User, g.current_user_id) is None:
+        return jsonify({"code": "UNAUTHORIZED", "message": "Account no longer exists."}), 401
+
+    run, error = get_owned_run_or_error(run_id)
+    if error is not None:
+        return error
+
+    db.session.delete(run)
+    db.session.commit()
+    return "", 204

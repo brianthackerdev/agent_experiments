@@ -1,0 +1,3 @@
+FROM python:3.13-slim
+
+CMD ["python", "-u", "-c", "import time; print('Experiment tracker Docker test is running.'); time.sleep(60)"]

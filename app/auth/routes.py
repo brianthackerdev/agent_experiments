@@ -7,6 +7,7 @@ from flask import current_app, g, jsonify, request
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from app.errors import validation_error
 from app.auth import auth_bp
 from app.auth.decorators import token_required
 from app.models import User
@@ -18,14 +19,6 @@ EMAIL_PATTERN = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
     r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 )
-
-
-def validation_error(errors):
-    return jsonify({
-        "code": "VALIDATION_ERROR",
-        "message": "Invalid input.",
-        "errors": errors,
-    }), 400
 
 
 @auth_bp.post("/register")

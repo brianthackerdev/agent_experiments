@@ -1,96 +1,143 @@
 # Agent Experiments
 
-## Local setup
+A Flask API for authenticated users to record AI agent experiment runs.
+Users own their runs; the API supports registration, JWT login, profile reads
+and email updates, owner-only run CRUD, bounded pagination, and an admin check.
 
-Clone the repository and enter the project folder:
+## Clone
 
 ```bash
 git clone https://github.com/brianthackerdev/agent_experiments.git
 cd agent_experiments
 ```
 
-From the project root, use Python 3.10 or newer to create a virtual environment:
+## Run with Docker Compose
+
+### Prerequisites and environment
+
+Install Docker with the Compose plugin and start the Docker engine. On macOS
+with this Colima profile, use `colima start workboots-phase1`. Verify:
 
 ```bash
-python3 -m venv .venv
-```
-
-Activate it on macOS or Linux:
-
-```bash
-source .venv/bin/activate
-```
-
-Install the pinned dependencies:
-
-```bash
-python -m pip install -r requirements.txt
-```
-
-Verify that the development application factory loads:
-
-```bash
-flask --app "app:create_app('dev')" routes
-```
-
-The command should finish without errors and list Flask's built-in static route.
-The main blueprint has no application routes yet.
-
-### Run the development server
-
-With the virtual environment active, start the development app:
-
-```bash
-flask --app "app:create_app('dev')" run --port 5004
-```
-
-The server listens at `http://127.0.0.1:5004`. There are no application routes
-yet, so a request to `/` currently returns 404. Stop the server with Ctrl+C.
-
-## Environment variables
-
-Before running the app, copy the example file to your local configuration:
-
-```bash
+docker info
+docker compose version
 cp .env.example .env
 ```
 
-Replace the placeholders in `.env` with values for your environment:
+Edit `.env` before starting. Replace the sample PostgreSQL password and JWT
+secret with strong random values. Keep PostgreSQL credentials consistent with
+`DATABASE_URL`; URL-encode special characters in its username and password.
 
-- `JWT_SECRET` is the signing secret for JWT authentication. Use a strong random
-  value and keep it private; authentication routes have not been added yet.
-- `DATABASE_URL` tells SQLAlchemy which database to connect to. For local
-  development, `sqlite:///dev.db` stores the database under Flask's `instance/`
-  folder. A connection URL can include credentials, so treat real URLs as
-  sensitive. Development falls back to this SQLite URL when the variable is
-  missing; test and production require an explicit URL. Supply a separate test
-  database when selecting the test configuration.
-- `APP_LABEL` is a non-secret application label. A value such as
-  `Agent Experiments Local` is safe to share; it defaults to `Agent Experiments`.
+- `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`: initialize PostgreSQL.
+- `DATABASE_URL`: use `postgresql+psycopg://<user>:<encoded-password>@db:5432/<database>`
+  for Compose. `db` is the database service name, not your laptop's localhost.
+- `JWT_SECRET`: private JWT signing secret, required by every app configuration.
+- `WEB_PORT`: optional published host port, default `5004`.
+- `APP_LABEL`: optional, non-secret application label.
 
-The app loads the project-root `.env` before loading its config classes. Restart
-it after editing these values. Existing shell environment variables take
-precedence over `.env` values.
+`.env` is ignored by Git and excluded from the image. Commit only safe examples.
+Changing PostgreSQL initialization variables does not change credentials in an
+already-initialized volume.
 
-Keep `.env` local: it is listed in `.gitignore` and must never be committed.
-Commit `.env.example` with placeholders so other developers know which settings
-are available without receiving your secrets.
+### Build, start, and migrate
 
-## Database migrations
+```bash
+docker compose up --build -d --wait
+docker compose exec -T web flask --app "app:create_app('prod')" db upgrade
+docker compose ps
+```
 
-Flask-Migrate is initialized in the application factory, but this project does
-not have models, a `migrations/` folder, or migration revisions yet. There is
-nothing to apply right now; do not run the upgrade command at this stage.
+Compose starts PostgreSQL 16 with a health check, then starts Gunicorn using
+`create_app('prod')`. Container port 8000 is published on host port 5004 by
+default. Startup readiness does not replace the migration step. Migration
+history lives in `migrations/`; apply it rather than running `db init` again.
 
-Once migration history has been created and committed, it will live in the
-project-root `migrations/` folder. From the project root, with your virtual
-environment active and `.env` configured, apply those migrations in development
-with:
+### Verify health, authentication, and a run
+
+These commands assume the default host port. Use a fresh synthetic account
+email if the example account already exists. The sample password is for local
+testing only.
+
+```bash
+curl -i http://127.0.0.1:5004/health
+
+curl -i http://127.0.0.1:5004/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"compose-demo@example.invalid","password":"Synthetic local test password!"}'
+
+curl -sS http://127.0.0.1:5004/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"compose-demo@example.invalid","password":"Synthetic local test password!"}'
+```
+
+Expect health 200 with `{"status":"ok"}`, registration 201 with public user
+fields, and login 200 with `access_token`. Copy the token without committing it:
+
+```bash
+TOKEN='<access_token from login>'
+
+curl -i -X POST http://127.0.0.1:5004/runs \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"task":"Verify persistence","prompt":"Keep this run across a Compose restart."}'
+```
+
+Expect 201 with the run and its server-assigned owner. Save the returned ID:
+
+```bash
+RUN_ID='<id from create response>'
+curl -i "http://127.0.0.1:5004/runs/$RUN_ID" \
+  -H "Authorization: Bearer $TOKEN"
+curl -i 'http://127.0.0.1:5004/runs?page=1&per_page=20' \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+The detail read returns 200; list returns owner-scoped `items` and
+`page`, `per_page`, `total`, `pages` metadata. Maximum page size is 50.
+
+### Verify persistence
+
+```bash
+docker compose down
+docker compose up --build -d --wait
+```
+
+Log in with the same account again, update `TOKEN` with the returned JWT, and
+repeat `GET /runs/$RUN_ID`. Expect the same stored run. The named
+`postgres_data` volume preserves database files when containers are replaced.
+**Do not run `docker compose down -v` unless you intend to delete the database
+volume and its data.**
+
+For troubleshooting:
+
+```bash
+docker compose logs --tail=50 web db
+```
+
+## Local Python setup (SQLite alternative)
+
+Use Python 3.13, matching the container and the verified development environment:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Configure a private `JWT_SECRET` in `.env`. For this host-run alternative,
+change `DATABASE_URL` to `sqlite:///dev.db` (stored under `instance/`) rather
+than using Compose's `db` hostname. Test and production require an explicit
+URL; development has a SQLite fallback if the variable is absent. Use an
+isolated database URL for tests.
 
 ```bash
 flask --app "app:create_app('dev')" db upgrade
+flask --app "app:create_app('dev')" routes
+flask --app "app:create_app('dev')" run --port 5004
 ```
 
-This command targets this project's `dev` configuration and its configured
-database. Developers cloning the project will apply the committed migration
-history rather than initialize a new migration directory themselves.
+Stop Compose's web service before binding the same host port locally. Stop the
+local development server with Ctrl+C. Existing shell environment variables take
+precedence over `.env`; restart the app after changing config. The route map
+includes health, auth/profile, admin ping, and run CRUD. The root `/` has no
+application route and returns the JSON routing 404.
